@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import mongoose from 'mongoose';
+import { medicalFields } from './patientFields.js';
 
 // Reusable ObjectId validation for URL parameters
 const objectIdSchema = z.string().refine((val) => mongoose.Types.ObjectId.isValid(val), {
@@ -92,13 +93,7 @@ export const createFamilyMemberProfileSchema = z.object({
         description: z.string().trim().min(2, 'Description is required'),
       })
     ).optional(),
-    medications: z.array(
-      z.object({
-        name: z.string().trim().min(2, 'Medication name is required'),
-        dosage: z.string().trim().min(1, 'Dosage is required'),
-      })
-    ).optional(),
-    chronicConditions: z.array(z.string().trim()).optional(),
+    ...medicalFields,
   }),
 });
 
@@ -121,12 +116,6 @@ export const updateFamilyMemberProfileSchema = z.object({
         description: z.string().trim().min(2),
       })
     ).optional(),
-    medications: z.array(
-      z.object({
-        name: z.string().trim().min(2),
-        dosage: z.string().trim().min(1),
-      })
-    ).optional(),
-    chronicConditions: z.array(z.string().trim()).optional(),
+    ...medicalFields,
   }),
 });

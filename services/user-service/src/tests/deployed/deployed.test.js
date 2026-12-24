@@ -1,6 +1,11 @@
 import request from 'supertest';
 import { jest } from '@jest/globals';
 
+// Credentials for the live service come from the environment, never from this repository.
+// Without DEPLOYED_ADMIN_PASSWORD the two tests that need an admin login are skipped.
+const ADMIN_PASSWORD = process.env.DEPLOYED_ADMIN_PASSWORD;
+const itAsAdmin = ADMIN_PASSWORD ? it : it.skip;
+
 const DEPLOYED_URL = process.env.DEPLOYED_URL || 'https://clinic-user-service.onrender.com';
 
 describe('Deployed User Service Live E2E Tests', () => {
@@ -63,12 +68,12 @@ describe('Deployed User Service Live E2E Tests', () => {
       expect(res.body.message).toMatch(/invalid email or password/i);
     });
 
-    it('POST /api/users/login - should authenticate successfully with valid admin credentials', async () => {
+    itAsAdmin('POST /api/users/login - should authenticate successfully with valid admin credentials', async () => {
       const res = await request(DEPLOYED_URL)
         .post('/api/users/login')
         .send({
           email: 'admin@clinic.et',
-          password: 'Admin@123456',
+          password: ADMIN_PASSWORD,
         });
 
       expect(res.statusCode).toBe(200);
@@ -87,7 +92,7 @@ describe('Deployed User Service Live E2E Tests', () => {
       expect([401, 403]).toContain(res.statusCode);
     });
 
-    it('GET /api/users/getUsers - should succeed with 200 when authenticated as admin', async () => {
+    itAsAdmin('GET /api/users/getUsers - should succeed with 200 when authenticated as admin', async () => {
       expect(adminAccessToken).toBeDefined();
 
       const res = await request(DEPLOYED_URL)

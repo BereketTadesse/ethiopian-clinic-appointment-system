@@ -1,13 +1,11 @@
 {
   "name": "clinic-service",
   "version": "1.0.0",
-  "main": "index.js",
-  "directories": {
-    "test": "tests"
-  },
+  "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "dev": "nodemon src/index.js"
+    "dev": "nodemon src/index.js",
+    "test": "NODE_ENV=test node --experimental-vm-modules node_modules/jest/bin/jest.js --forceExit"
   },
   "type": "module",
   "keywords": [],
@@ -36,7 +34,16 @@
   },
   "devDependencies": {
     "jest": "^30.3.0",
+    "mongodb-memory-server": "^12.1.0",
     "nodemon": "^3.1.14",
     "supertest": "^7.2.2"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "transform": {},
+    "testMatch": [
+      "**/src/tests/**/*.test.js"
+    ],
+    "testTimeout": 30000
   }
 }

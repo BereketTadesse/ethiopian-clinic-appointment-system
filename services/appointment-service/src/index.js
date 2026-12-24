@@ -6,7 +6,7 @@ import redisClient from './config/redis.js';
 import { initRateLimiters } from './middleware/rateLimiter.js';
 import { runStartupMigrations } from './config/migrations.js';
 
-const PORT = process.env.PORT || 3003;
+const PORT = process.env.PORT || process.env.APPOINTMENT_PORT || 3003;
 let server;
 let shuttingDown = false;
 

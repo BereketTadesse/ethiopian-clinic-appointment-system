@@ -42,6 +42,9 @@ services:
         sync: false
       - key: CLINIC_SERVICE_URL
         sync: false
+      # Account deletion cancels the patient's upcoming visits there first
+      - key: APPOINTMENT_SERVICE_URL
+        sync: false
       # Public URL of this service, used in email verification links
       - key: USER_SERVICE_PUBLIC_URL
         sync: false

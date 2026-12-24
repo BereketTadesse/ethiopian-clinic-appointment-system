@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { clinicDate, clinicTime } from '../utils/clinicTime.js';
 
 const doctorSchema = new mongoose.Schema(
   {
@@ -131,35 +132,38 @@ doctorSchema.pre('save', function () {
 });
 
 /**
- * POST-SAVE HOOK — Cascade slot cancellation after the Doctor doc is persisted.
+ * POST-SAVE HOOK — Remove the doctor's upcoming slots once the deactivation is persisted.
  *
  * We use mongoose.model('Slot') instead of a top-level import to avoid a
  * circular dependency (both models live in the same service and are fully
  * registered before any hook fires at runtime).
  *
- * Only cancels slots with status 'available' or 'reserved' — already
- * 'booked' slots are left for the appointment-service to handle separately.
+ * Slots are deleted rather than marked, so they can be generated again if the doctor is
+ * reactivated (the unique doctor/date/time index would otherwise reject the new ones).
+ * Future booked slots go too: callers cancel those appointments before deactivating.
+ * Past slots are kept as history.
  */
 doctorSchema.post('save', async function (doc) {
   if (!doc._wasDeactivated) return; // Nothing to do if isActive wasn't changed to false
 
   try {
     const Slot = mongoose.model('Slot');
+    const today = clinicDate();
 
-    const result = await Slot.updateMany(
-      {
-        doctorId: doc._id,
-        status: { $in: ['available', 'reserved'] }
-      },
-      { $set: { status: 'cancelled' } }
-    );
+    const result = await Slot.deleteMany({
+      doctorId: doc._id,
+      $or: [
+        { status: { $in: ['available', 'reserved'] }, date: { $gte: today } },
+        { status: 'booked', date: { $gt: today } },
+        { status: 'booked', date: today, startTime: { $gt: clinicTime() } }
+      ]
+    });
 
     console.log(
-      `🔄 Cascade: ${result.modifiedCount} slot(s) cancelled for deactivated doctor ${doc._id}`
+      `🔄 Cascade: ${result.deletedCount} upcoming slot(s) removed for deactivated doctor ${doc._id}`
     );
   } catch (err) {
     // Log but do NOT throw — the Doctor save already succeeded.
-    // Orphaned slots can be cleaned up by a scheduled admin cron job.
     console.error(
       `⚠️ Slot cascade failed for doctor ${doc._id}: ${err.message}`
     );

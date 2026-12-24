@@ -2,30 +2,27 @@
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { clinicApi } from '../lib/api';
+import { useHydrated } from '../lib/useHydrated';
 
 const ClinicContext = createContext(null);
 
+// Shown until the clinic profile loads. Missing details stay empty rather than showing
+// a made-up phone number or address to patients.
 const DEFAULT_CLINIC = {
-  name: 'Selam General Clinic',
-  description: 'Premier outpatient clinic providing compassionate, high quality medical care.',
-  phoneNumber: '+251911000000',
-  email: 'contact@selamclinic.et',
-  website: 'https://selamclinic.et',
+  name: 'Clinic',
+  description: '',
+  phoneNumber: '',
+  email: '',
+  website: '',
   logo: '',
   coverImage: '',
-  location: {
-    city: 'Addis Ababa',
-    subCity: 'Bole',
-    woreda: '03',
-    fullAddress: 'Near Edna Mall, Airport Road'
-  },
-  workingHours: {
-    openDays: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
-    openTime: '08:00',
-    closeTime: '17:00'
-  },
-  services: ['General Checkup', 'Dental', 'Laboratory', 'Pediatrics']
+  location: {},
+  workingHours: {},
+  services: []
 };
+
+// The clinic's name and logo from the last visit, so they show at once instead of the defaults
+const BRAND_KEY = 'clinic-brand';
 
 export const ClinicProvider = ({ children }) => {
   const [clinic, setClinic] = useState(DEFAULT_CLINIC);
@@ -50,6 +47,7 @@ export const ClinicProvider = ({ children }) => {
           services: Array.isArray(d.services) && d.services.length > 0 ? d.services : DEFAULT_CLINIC.services
         };
         setClinic(normalized);
+        try { localStorage.setItem(BRAND_KEY, JSON.stringify({ name: normalized.name, logo: normalized.logo })); } catch { /* storage is full or blocked */ }
       }
     } catch (err) {
       console.warn('Could not load global clinic profile, using defaults:', err.message);
@@ -59,6 +57,10 @@ export const ClinicProvider = ({ children }) => {
   }, []);
 
   useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(BRAND_KEY));
+      if (saved?.name) setClinic((current) => ({ ...current, name: saved.name, logo: saved.logo || '' }));
+    } catch { /* nothing usable saved */ }
     fetchClinicProfile();
   }, [fetchClinicProfile]);
 
@@ -80,6 +82,7 @@ export const ClinicProvider = ({ children }) => {
 
 export const useClinic = () => {
   const context = useContext(ClinicContext);
+  const hydrated = useHydrated();
   if (!context) {
     return {
       clinic: DEFAULT_CLINIC,
@@ -90,5 +93,6 @@ export const useClinic = () => {
       refreshClinic: async () => {}
     };
   }
+  if (!hydrated) return { ...context, clinic: DEFAULT_CLINIC, clinicName: DEFAULT_CLINIC.name, clinicLogo: '', clinicCover: '', loadingClinic: true };
   return context;
 };

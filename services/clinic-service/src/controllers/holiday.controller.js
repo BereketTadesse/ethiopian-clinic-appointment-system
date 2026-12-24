@@ -1,5 +1,7 @@
 import Holiday from '../models/holiday.model.js';
 import Slot from '../models/slot.model.js';
+import { allocateSlotWindow } from '../cron/slotCron.js';
+import { clinicDate } from '../utils/clinicTime.js';
 
 /**
  * Get all clinic holidays and closure dates
@@ -11,11 +13,11 @@ export const getAllHolidays = async (req, res) => {
     let queryFilter = {};
 
     if (upcoming === 'true') {
-      const todayStr = new Date().toISOString().split('T')[0];
-      queryFilter.date = { $gte: todayStr };
+      queryFilter.date = { $gte: clinicDate() };
     }
 
-    const holidays = await Holiday.find(queryFilter).sort({ date: 1 });
+    // Public endpoint: do not reveal which admin account created the entry
+    const holidays = await Holiday.find(queryFilter).select('-createdBy').sort({ date: 1 });
 
     return res.status(200).json({
       success: true,
@@ -128,6 +130,8 @@ export const deleteHoliday = async (req, res) => {
       });
     }
 
+    await allocateSlotWindow(); // reopen the date if it is within the bookable days
+
     console.log(`✅ [Holiday Admin] Removed holiday for ${holiday.date} (${holiday.name}). Clinic is now open for scheduling.`);
 
     return res.status(200).json({
@@ -182,6 +186,8 @@ export const seedEthiopianHolidays = async (req, res) => {
           isClosed: true,
           createdBy: req.user?.id || 'SYSTEM'
         });
+        // Slots may already exist for this date: remove the open ones so it cannot be booked
+        await Slot.deleteMany({ date: h.date, status: 'available' });
         seededCount++;
       }
     }

@@ -7,14 +7,17 @@ const sendEmailViaBrevo = async (userEmail, subject, htmlContent) => {
     const apiKey = process.env.BREVO_API_KEY;
 
     // Helper: Print any verification/reset URL in the console for instant 1-click testing
+    // Never in production: these links let whoever reads the logs take over the account.
+    const isProduction = process.env.NODE_ENV === 'production';
     const urlMatch = htmlContent.match(/href="([^"]+)"/i);
-    if (urlMatch && urlMatch[1]) {
+    if (!isProduction && urlMatch && urlMatch[1]) {
       console.log(`🔗 [DEV ACTION LINK]: ${urlMatch[1]}`);
     }
 
     if (!apiKey) {
       console.warn('⚠️ BREVO_API_KEY is not set in environment. Email dispatch skipped.');
-      return null;
+      // Locally the link printed above replaces the email, so sign-up still works without a Brevo account.
+      return isProduction ? null : { skipped: true };
     }
 
     const senderEmail = process.env.BREVO_SENDER_EMAIL || 'noreply@clinic.et';

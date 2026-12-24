@@ -83,6 +83,12 @@ const appointmentSchema = new mongoose.Schema(
       // VARCHAR(20) DEFAULT 'scheduled'
     },
 
+    // ── Progress on the day ──────────────────────────────────────
+    // The status stays 'scheduled' until the visit is completed: the double-booking index,
+    // cancellation and statistics all depend on it.
+    checkedInAt: { type: Date, default: null }, // reception marked the patient as arrived
+    startedAt: { type: Date, default: null },   // the doctor called the patient in
+
     // ── Doctor fills these after the visit (optional) ────────────
     doctorNotes: {
       type: String,
@@ -133,6 +139,19 @@ appointmentSchema.index(
   { slotId: 1 },
   {
     name: 'slotId_active_unique',
+    unique: true,
+    partialFilterExpression: { status: { $in: ACTIVE_STATUSES } }
+  }
+);
+
+// 🎯 One ACTIVE appointment per PERSON per doctor per day, even if two requests arrive at the same moment.
+// Keep this index last: old duplicates stop it from being built (see config/migrations.js), and the
+// indexes above must be built regardless.
+export const PERSON_DAY_INDEX = 'person_doctor_day_active_unique';
+appointmentSchema.index(
+  { patientId: 1, familyMemberId: 1, doctorId: 1, date: 1 },
+  {
+    name: PERSON_DAY_INDEX,
     unique: true,
     partialFilterExpression: { status: { $in: ACTIVE_STATUSES } }
   }

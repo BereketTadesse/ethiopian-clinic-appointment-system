@@ -8,6 +8,20 @@ services:
     image: mongo:7.0
     container_name: clinic-mongo
     restart: unless-stopped
+    # Registration uses a transaction, which MongoDB only supports on a replica set (one node is enough).
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    # Creates the replica set on first start; healthy once the node accepts writes.
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - "try { rs.status() } catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'mongo:27017' }] }) } if (!db.hello().isWritablePrimary) quit(1)"
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
     ports:
       - "27017:27017"
     volumes:
@@ -38,9 +52,11 @@ services:
     ports:
       - "3001:3001"
     environment:
-      - NODE_ENV=production
+      # In development, verification links are printed in this service's log when BREVO_API_KEY is empty.
+      # Set NODE_ENV=production in .env for a real deployment.
+      - NODE_ENV=${NODE_ENV:-development}
       - PORT=3001
-      - USER_SERVICE_MONGO_URI=mongodb://mongo:27017/clinic_user_db
+      - USER_SERVICE_MONGO_URI=mongodb://mongo:27017/clinic_user_db?replicaSet=rs0
       - REDIS_URL=redis://redis:6379
       - JWT_SECRET=${JWT_SECRET:?JWT_SECRET environment variable is required}
       - JWT_ACCESS_SECRET=${JWT_ACCESS_SECRET:-${JWT_SECRET}}
@@ -48,6 +64,7 @@ services:
       - JWT_EXPIRE=${JWT_EXPIRE:-7d}
       - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET:-${JWT_SECRET}}
       - CLINIC_SERVICE_URL=http://clinic-service:3002
+      - APPOINTMENT_SERVICE_URL=http://appointment-service:3003
       - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3000}
       - BREVO_API_KEY=${BREVO_API_KEY:-}
       - BREVO_SENDER_EMAIL=${BREVO_SENDER_EMAIL:-noreply@clinic.et}
@@ -55,8 +72,10 @@ services:
       - CLOUDINARY_API_KEY=${CLOUDINARY_API_KEY:-}
       - CLOUDINARY_API_SECRET=${CLOUDINARY_API_SECRET:-}
     depends_on:
-      - mongo
-      - redis
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_started
     networks:
       - clinic-network
 
@@ -75,7 +94,7 @@ services:
       - NODE_ENV=production
       - PORT=3002
       - CLINIC_PORT=3002
-      - CLINIC_SERVICE_MONGO_URI=mongodb://mongo:27017/clinic_clinic_db
+      - CLINIC_SERVICE_MONGO_URI=mongodb://mongo:27017/clinic_clinic_db?replicaSet=rs0
       - REDIS_URL=redis://redis:6379
       - JWT_SECRET=${JWT_SECRET:?JWT_SECRET environment variable is required}
       - JWT_ACCESS_SECRET=${JWT_ACCESS_SECRET:-${JWT_SECRET}}
@@ -84,8 +103,10 @@ services:
       - APPOINTMENT_SERVICE_URL=http://appointment-service:3003
       - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3000}
     depends_on:
-      - mongo
-      - redis
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_started
     networks:
       - clinic-network
 
@@ -103,7 +124,7 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3003
-      - APPOINTMENT_SERVICE_MONGO_URI=mongodb://mongo:27017/clinic_appointment_db
+      - APPOINTMENT_SERVICE_MONGO_URI=mongodb://mongo:27017/clinic_appointment_db?replicaSet=rs0
       - REDIS_URL=redis://redis:6379
       - JWT_SECRET=${JWT_SECRET:?JWT_SECRET environment variable is required}
       - JWT_ACCESS_SECRET=${JWT_ACCESS_SECRET:-${JWT_SECRET}}
@@ -112,10 +133,14 @@ services:
       - CLINIC_SERVICE_URL=http://clinic-service:3002
       - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3000}
     depends_on:
-      - mongo
-      - redis
-      - user-service
-      - clinic-service
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      user-service:
+        condition: service_started
+      clinic-service:
+        condition: service_started
     networks:
       - clinic-network
 

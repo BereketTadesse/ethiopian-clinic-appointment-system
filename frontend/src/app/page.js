@@ -1,144 +1,105 @@
 'use client';
 
 import Link from 'next/link';
-import { Calendar, Shield, Users, ArrowRight } from 'lucide-react';
 import { useClinic } from '@/context/ClinicContext';
+import { formatClinicRange } from '@/lib/time';
+import BookingPreview from '@/components/BookingPreview';
+import Navbar from '@/components/Navbar';
+
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+/** ['Monday', …, 'Friday'] -> "Monday to Friday"; days with gaps are listed one by one. */
+const describeDays = (openDays = []) => {
+  const idx = DAYS.map((d, i) => (openDays.includes(d) ? i : -1)).filter((i) => i >= 0);
+  if (idx.length === 0) return '';
+  if (idx.length === 7) return 'Every day';
+  const unbroken = idx[idx.length - 1] - idx[0] === idx.length - 1;
+  return unbroken && idx.length > 2 ? `${DAYS[idx[0]]} to ${DAYS[idx[idx.length - 1]]}` : idx.map((i) => DAYS[i]).join(', ');
+};
 
 export default function HomePage() {
-  const { clinicName, clinicLogo, clinic } = useClinic();
+  const { clinicName, clinic } = useClinic();
+  const { workingHours: hours, location, phoneNumber, email, services = [] } = clinic || {};
+  const address = [location?.fullAddress, location?.subCity, location?.city].filter(Boolean).join(', ');
+
+  const visit = [
+    hours?.openTime && ['Opening hours', <>{describeDays(hours.openDays)}<br />{formatClinicRange(hours.openTime, hours.closeTime)}</>],
+    address && ['Address', address],
+    phoneNumber && ['Phone', <a href={`tel:${phoneNumber.replace(/\s/g, '')}`}>{phoneNumber}</a>]
+  ].filter(Boolean);
 
   return (
-    <div>
-      {/* Hero Section */}
-      <section style={{
-        padding: '80px 20px',
-        background: 'linear-gradient(180deg, rgba(238, 242, 255, 0.7) 0%, rgba(248, 250, 252, 1) 100%)',
-        textAlign: 'center'
-      }}>
-        <div className="container" style={{ maxWidth: '850px' }}>
-          <div style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '10px',
-            padding: '8px 18px',
-            borderRadius: '9999px',
-            background: '#ffffff',
-            boxShadow: '0 4px 15px rgba(79, 70, 229, 0.08)',
-            border: '1px solid #e0e7ff',
-            color: '#4f46e5',
-            fontWeight: 800,
-            fontSize: '0.9rem',
-            marginBottom: '24px'
-          }}>
-            {clinicLogo ? (
-              <img
-                src={clinicLogo}
-                alt={clinicName}
-                style={{ width: '22px', height: '22px', borderRadius: '6px', objectFit: 'contain' }}
-              />
-            ) : (
-              <Shield size={16} />
-            )}
-            <span>{clinicName} • Official Patient Appointment Portal</span>
+    <div className="site">
+      <Navbar />
+      <main>
+        <section className="hero">
+          <div className="container hero-grid">
+            <div>
+              <h1>Book your doctor’s visit{clinic?._id ? ` at ${clinicName}` : ' online'}</h1>
+              <p className="hero-lead">Pick your doctor, choose an exact time and get your queue number straight away.</p>
+              <div className="hero-cta">
+                <Link href="/register" className="btn btn-on-dark btn-lg">Book an appointment</Link>
+                <Link href="/login" className="btn btn-outline-dark btn-lg">Sign in</Link>
+              </div>
+            </div>
+            <BookingPreview />
           </div>
+        </section>
 
-          <h1 style={{
-            fontSize: 'clamp(2.2rem, 5vw, 3.4rem)',
-            fontWeight: 800,
-            letterSpacing: '-1.5px',
-            lineHeight: 1.15,
-            marginBottom: '20px',
-            color: 'var(--text-main)'
-          }}>
-            Quality Healthcare & Appointments at {clinicName}
-          </h1>
+        {visit.length > 0 && (
+          <section className="visit-band">
+            <dl className="container">{visit.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+          </section>
+        )}
 
-          <p style={{
-            fontSize: '1.15rem',
-            color: 'var(--text-muted)',
-            lineHeight: 1.6,
-            marginBottom: '36px',
-            maxWidth: '680px',
-            margin: '0 auto 36px'
-          }}>
-            {clinic?.description || 'Book trusted doctors, securely manage medical records, and schedule care for your children and parents with zero waiting lines.'}
-          </p>
-
-          <div style={{ display: 'flex', justifyContent: 'center', gap: '14px', flexWrap: 'wrap' }}>
-            <Link href="/register" className="btn btn-primary btn-lg">
-              <span>Get Started Free</span> <ArrowRight size={18} />
-            </Link>
-            <Link href="/login" className="btn btn-secondary btn-lg">
-              Sign In to Patient Portal
-            </Link>
+        <section className="section">
+          <div className="container how">
+            <h2>From your phone to the doctor’s room in four steps</h2>
+            <ol className="steps">
+              <li><h3>Say who the visit is for</h3><p>Yourself, or someone in your family.</p></li>
+              <li><h3>Choose a doctor</h3><p>Filter by specialty and see who is free.</p></li>
+              <li><h3>Pick a time</h3><p>Visits are 40 minutes. You get the exact start time.</p></li>
+              <li><h3>Come in and pay at reception</h3><p>Nothing is charged online.</p></li>
+            </ol>
           </div>
+        </section>
+
+        <section className="section tinted">
+          <div className="container feature">
+            <div>
+              <h2>One account for the whole family</h2>
+              <p>Add your children, partner or parents once, then book for any of them. Each person keeps their own patient card and visit history, so the doctor sees the right record.</p>
+              <Link href="/register" className="btn btn-primary btn-lg">Create an account</Link>
+            </div>
+            <div className="family-preview" role="img" aria-label="Example of a family list, each person with their own card">
+              {[['AT', 'Almaz', 'You'], ['NT', 'Nahom', 'Son'], ['WA', 'Worknesh', 'Mother']].map(([i, name, rel]) => (
+                <div key={name} className="person" aria-hidden="true">
+                  <span className="avatar">{i}</span>
+                  <div style={{ flex: 1 }}><div className="cell-main">{name}</div><div className="cell-sub">{rel}</div></div>
+                  <span className="badge plain info">Own card</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {services.length > 0 && (
+          <section className="section">
+            <div className="container how">
+              <h2>Services</h2>
+              <ul className="service-list">{services.map((s) => <li key={s}>{s}</li>)}</ul>
+            </div>
+          </section>
+        )}
+      </main>
+
+      <footer className="site-foot">
+        <div className="container">
+          <div><strong>{clinicName}</strong>{address && <><br />{address}</>}</div>
+          <div>{phoneNumber}{email && <><br /><a href={`mailto:${email}`}>{email}</a></>}</div>
+          <div><Link href="/login">Staff and patient sign in</Link></div>
         </div>
-      </section>
-
-      {/* Feature Highlights */}
-      <section className="container" style={{ padding: '60px 20px 100px' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '24px' }}>
-          <div className="glass-panel" style={{ padding: '32px' }}>
-            <div style={{
-              width: '46px',
-              height: '46px',
-              borderRadius: '12px',
-              background: '#eef2ff',
-              color: '#4f46e5',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              marginBottom: '20px'
-            }}>
-              <Calendar size={24} />
-            </div>
-            <h3 style={{ fontSize: '1.25rem', fontWeight: 700, marginBottom: '10px' }}>Instant Appointments</h3>
-            <p style={{ color: 'var(--text-muted)', fontSize: '0.92rem', lineHeight: 1.5 }}>
-              Choose certified general practitioners and specialists across Addis Ababa and regional clinics with immediate slot booking.
-            </p>
-          </div>
-
-          <div className="glass-panel" style={{ padding: '32px' }}>
-            <div style={{
-              width: '46px',
-              height: '46px',
-              borderRadius: '12px',
-              background: '#ecfdf5',
-              color: '#059669',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              marginBottom: '20px'
-            }}>
-              <Users size={24} />
-            </div>
-            <h3 style={{ fontSize: '1.25rem', fontWeight: 700, marginBottom: '10px' }}>Family Health Profiles</h3>
-            <p style={{ color: 'var(--text-muted)', fontSize: '0.92rem', lineHeight: 1.5 }}>
-              Manage appointments for your children, spouse, or parents directly from a single centralized account.
-            </p>
-          </div>
-
-          <div className="glass-panel" style={{ padding: '32px' }}>
-            <div style={{
-              width: '46px',
-              height: '46px',
-              borderRadius: '12px',
-              background: '#fef2f2',
-              color: '#ef4444',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              marginBottom: '20px'
-            }}>
-              <Shield size={24} />
-            </div>
-            <h3 style={{ fontSize: '1.25rem', fontWeight: 700, marginBottom: '10px' }}>Cloudinary Digital Records</h3>
-            <p style={{ color: 'var(--text-muted)', fontSize: '0.92rem', lineHeight: 1.5 }}>
-              Upload and store avatars and verified clinical documentation securely with zero loss and rapid retrieval.
-            </p>
-          </div>
-        </div>
-      </section>
+      </footer>
     </div>
   );
 }

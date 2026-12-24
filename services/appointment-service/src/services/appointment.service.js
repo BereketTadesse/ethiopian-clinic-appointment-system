@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import Appointment from '../models/appointment.model.js';
+import Appointment, { ACTIVE_STATUSES } from '../models/appointment.model.js';
 import { findOrCreateCard } from './card.service.js';
 import { clinicClient } from './clinicClient.service.js';
 import { userClient } from './userClient.service.js';
@@ -7,6 +7,14 @@ import { withQueueNumber, withQueueNumbers } from './queue.service.js';
 import { clinicDate, clinicTime, isValidDateString } from '../utils/time.js';
 
 const isDuplicateSlotError = (err) => err?.code === 11000 && err.keyPattern?.slotId;
+const isDuplicatePersonDayError = (err) => err?.code === 11000 && err.keyPattern?.patientId;
+
+const alreadyBookedError = (person) => ({
+  status: 409,
+  message: person.familyMemberId
+    ? `Conflict: ${person.patientName} already has an appointment with this doctor on this date.`
+    : 'Conflict: You already hold an active appointment reservation with this doctor on this calendar date.'
+});
 
 /**
  * Resolve who the visit is for.
@@ -48,6 +56,24 @@ const resolvePerson = async (patientId, bookingData) => {
   };
 };
 
+/** Another upcoming visit of the same person, with any doctor, at an overlapping time. */
+const findOverlappingVisit = ({ patientId, familyMemberId, date, startTime, endTime, exceptId = null }) =>
+  Appointment.findOne({
+    patientId,
+    familyMemberId,
+    date,
+    status: 'scheduled', // a visit that already finished no longer occupies the person
+    startTime: { $lt: endTime },
+    endTime: { $gt: startTime },
+    _id: { $ne: exceptId }
+  }).lean();
+
+const overlapError = (person, visit) => ({
+  status: 409,
+  message: `Conflict: ${person.familyMemberId ? `${person.patientName} already has` : 'You already have'} another appointment `
+    + `at that time (${visit.startTime}-${visit.endTime}). Please choose a different time.`
+});
+
 /**
  * Core Orchestrator: the complete clinic booking sequence.
  *
@@ -55,6 +81,7 @@ const resolvePerson = async (patientId, bookingData) => {
  *  1b. Resolve the person: account holder, or a verified family member of this account.
  *  2. One active appointment per PERSON per doctor per day.
  *  3. Ask clinic-service whether the slot is still available.
+ *  3b. The person must not have another visit, with any doctor, at an overlapping time.
  *  4. Find or create that person's own permanent card (race-safe counter).
  *  5. Lock the slot in clinic-service, tagged with this appointment's pre-generated id.
  *     A second booking racing for the same slot gets a 409 from clinic-service here.
@@ -86,14 +113,7 @@ export const createNewAppointment = async (bookingData, patientId, incomingToken
     date,
     status: { $in: ['scheduled', 'completed'] }
   });
-  if (duplicateBooking) {
-    throw {
-      status: 409,
-      message: person.familyMemberId
-        ? `Conflict: ${person.patientName} already has an appointment with this doctor on this date.`
-        : 'Conflict: You already hold an active appointment reservation with this doctor on this calendar date.'
-    };
-  }
+  if (duplicateBooking) throw alreadyBookedError(person); // the unique index catches simultaneous requests in step 6
 
   // Step 3: Query Clinic Service live to guarantee the slot is unassigned (throws 503 if unreachable)
   const verifiedSlot = await clinicClient.checkSlotAvailable(slotId, doctorId, date);
@@ -103,6 +123,11 @@ export const createNewAppointment = async (bookingData, patientId, incomingToken
   if (date === today && verifiedSlot.startTime <= clinicTime()) {
     throw { status: 400, message: 'This time slot has already started or passed. Please choose a later slot.' };
   }
+
+  // Step 3b: Nobody can be with two doctors at once
+  const visitTime = { patientId, familyMemberId: person.familyMemberId, date, startTime: verifiedSlot.startTime, endTime: verifiedSlot.endTime };
+  const overlapping = await findOverlappingVisit(visitTime);
+  if (overlapping) throw overlapError(person, overlapping);
 
   // Step 4: Permanent Patient Identity Card (ካርድ) of THIS person, created on their first booking
   const card = await findOrCreateCard(patientId, person.familyMemberId);
@@ -115,10 +140,14 @@ export const createNewAppointment = async (bookingData, patientId, incomingToken
     if (lock.status === 409) {
       throw { status: 409, message: 'This slot was just taken by another patient. Please choose another time.' };
     }
+    // Timeout or server error: the lock may still have gone through, so undo it (only if it is ours).
+    // Otherwise the slot would stay booked with no appointment.
+    await clinicClient.releaseSlot(slotId, incomingToken, appointmentId);
     throw { status: 503, message: 'Booking is temporarily unavailable (could not reserve the slot). Please try again shortly.' };
   }
 
   // Step 6: Save the appointment
+  let simultaneousVisit;
   try {
     const saved = await Appointment.create({
       _id: appointmentId,
@@ -136,18 +165,34 @@ export const createNewAppointment = async (bookingData, patientId, incomingToken
       status: 'scheduled'
     });
 
+    // Check again now that it is saved: of two simultaneous bookings, at least one sees the other.
+    // (Both may, and then neither is kept; the person simply tries again.)
+    simultaneousVisit = await findOverlappingVisit({ ...visitTime, exceptId: appointmentId });
+
     // Step 7: queue number = position in the doctor's day by appointment time
-    return await withQueueNumber(saved);
+    if (!simultaneousVisit) return await withQueueNumber(saved);
   } catch (dbError) {
     if (isDuplicateSlotError(dbError)) {
       // Another ACTIVE appointment in our database already owns this slot. Do not release it:
       // that would mark a genuinely booked slot as free in clinic-service.
       throw { status: 409, message: 'This slot was just taken by another patient. Please choose another time.' };
     }
+    if (isDuplicatePersonDayError(dbError)) {
+      // The same person booked another time with this doctor at the same moment: give this slot back.
+      await clinicClient.releaseSlot(slotId, incomingToken, appointmentId);
+      throw alreadyBookedError(person);
+    }
     console.error(`❌ Booking save failed, releasing slot ${slotId}: ${dbError.message}`);
-    await clinicClient.releaseSlot(slotId, incomingToken);
+    // It may have been saved before the failure: never keep an appointment without its slot
+    await Appointment.deleteOne({ _id: appointmentId }).catch((err) => console.error(`❌ Could not undo booking ${appointmentId}: ${err.message}`));
+    await clinicClient.releaseSlot(slotId, incomingToken, appointmentId);
     throw { status: 500, message: 'Internal Error: Booking could not be saved. Please try again.' };
   }
+
+  // Undo this booking: the appointment first, then its slot
+  await Appointment.deleteOne({ _id: appointmentId });
+  await clinicClient.releaseSlot(slotId, incomingToken, appointmentId);
+  throw overlapError(person, simultaneousVisit);
 };
 
 /**
@@ -166,15 +211,8 @@ export const getAppointmentHistoryByPatientId = async (patientId) => {
   return withQueueNumbers(appointments);
 };
 
-/**
- * Cancel a scheduled appointment by patient
- */
-export const cancelAppointmentByPatient = async (appointmentId, patientId, cancelReason, incomingToken) => {
-  if (!mongoose.Types.ObjectId.isValid(appointmentId)) {
-    throw { status: 404, message: 'Appointment not found.' };
-  }
-  const appointment = await Appointment.findOne({ _id: appointmentId, patientId });
-
+/** Throws the reason an appointment cannot be cancelled, if there is one. */
+const assertCancellable = (appointment) => {
   if (!appointment) {
     throw { status: 404, message: 'Appointment not found.' };
   }
@@ -184,32 +222,97 @@ export const cancelAppointmentByPatient = async (appointmentId, patientId, cance
   if (appointment.status === 'cancelled') {
     throw { status: 400, message: 'Appointment is already cancelled.' };
   }
+  if (appointment.startedAt) {
+    throw { status: 400, message: 'The doctor has already started this visit, so it cannot be cancelled.' };
+  }
+};
 
-  await clinicClient.releaseSlot(appointment.slotId, incomingToken);
+/**
+ * Cancel one appointment, then free its slot. The order matters: the slot must not be offered to
+ * others while this appointment still counts as active. The conditions are part of the update, so a
+ * visit started or completed at the same moment is never overwritten.
+ * If freeing the slot fails, clinic-service's slot repair job frees it later.
+ * @returns the cancelled appointment, or null if it was no longer cancellable
+ */
+const cancelAndRelease = async (filter, { cancelReason, cancelledBy }, incomingToken) => {
+  const cancelled = await Appointment.findOneAndUpdate(
+    { ...filter, status: 'scheduled' },
+    { $set: { status: 'cancelled', cancelReason, cancelledBy, cancelledAt: new Date() } },
+    { returnDocument: 'after' }
+  );
+  if (cancelled) await clinicClient.releaseSlot(cancelled.slotId, incomingToken, cancelled._id);
+  return cancelled;
+};
 
-  appointment.status = 'cancelled';
-  appointment.cancelReason = cancelReason || 'Cancelled by patient';
-  appointment.cancelledAt = new Date();
-  appointment.cancelledBy = 'patient';
+/** Cancel an appointment that has not started, or throw why it cannot be cancelled. */
+const cancelNotStarted = async (filter, details, incomingToken) => {
+  const cancelled = await cancelAndRelease({ ...filter, startedAt: null }, details, incomingToken);
+  if (cancelled) return cancelled;
+  assertCancellable(await Appointment.findOne(filter));
+  throw { status: 409, message: 'The appointment was changed at the same moment. Please try again.' };
+};
 
-  return await appointment.save();
+/**
+ * Cancel a scheduled appointment by patient
+ */
+export const cancelAppointmentByPatient = async (appointmentId, patientId, cancelReason, incomingToken) => {
+  if (!mongoose.Types.ObjectId.isValid(appointmentId)) {
+    throw { status: 404, message: 'Appointment not found.' };
+  }
+  return cancelNotStarted(
+    { _id: appointmentId, patientId },
+    { cancelReason: cancelReason || 'Cancelled by patient', cancelledBy: 'patient' },
+    incomingToken
+  );
 };
 
 // ── Doctor Endpoints ──────────────────────────────────────────
 
 /**
- * GET /appointments/my-queue
- * Today's (Addis Ababa) remaining queue, ordered by appointment time.
+ * GET /appointments/my-queue, or /my-queue?day=tomorrow to prepare the next day
+ * That day's (Addis Ababa) waiting and completed visits, ordered by appointment time.
  * Queue numbers count completed visits too, so a patient's number doesn't change
  * when the patients before them are seen.
  */
-export const getDoctorTodayQueue = async (doctorId) => {
-  const today = clinicDate();
-  const todays = await Appointment.find({ doctorId, date: today, status: 'scheduled' })
-    .select('cardNumber patientId patientName forPerson queueNumber startTime endTime date status doctorId reasonForVisit');
-  const numbered = await withQueueNumbers(todays);
+export const getDoctorDayQueue = async (doctorId, day = 'today') => {
+  const date = clinicDate(new Date(Date.now() + (day === 'tomorrow' ? 24 * 60 * 60 * 1000 : 0)));
+  const visits = await Appointment.find({ doctorId, date, status: { $in: ACTIVE_STATUSES } })
+    .select('cardNumber patientId patientName forPerson queueNumber startTime endTime date status checkedInAt startedAt doctorId reasonForVisit');
+  const numbered = await withQueueNumbers(visits);
   return numbered.sort((a, b) => a.queueNumber - b.queueNumber);
 };
+
+/**
+ * Record a step of today's visit once. Repeating it keeps the first time.
+ * The conditions are part of the update, so a visit cancelled at the same moment is never changed.
+ */
+const markToday = async (appointmentId, field, owner = {}) => {
+  const notFound = { status: 404, message: 'Appointment not found.' };
+  if (!mongoose.Types.ObjectId.isValid(appointmentId)) throw notFound;
+
+  const updated = await Appointment.findOneAndUpdate(
+    { _id: appointmentId, ...owner, date: clinicDate(), status: 'scheduled', [field]: null },
+    { $set: { [field]: new Date() } },
+    { returnDocument: 'after' }
+  );
+  if (updated) return withQueueNumber(updated);
+
+  const appointment = await Appointment.findOne({ _id: appointmentId, ...owner });
+  if (!appointment) throw notFound;
+  if (appointment.status !== 'scheduled') {
+    throw { status: 400, message: `This appointment is already ${appointment.status}.` };
+  }
+  if (appointment.date !== clinicDate()) {
+    throw { status: 400, message: 'This appointment is not for today.' };
+  }
+  return withQueueNumber(appointment); // already marked
+};
+
+/** PATCH /appointments/:id/check-in — reception marks the patient as arrived */
+export const checkInAppointment = (appointmentId) => markToday(appointmentId, 'checkedInAt');
+
+/** PATCH /appointments/:id/start — the doctor calls the patient in (check-in is not required first) */
+export const startAppointment = (appointmentId, doctorId) => markToday(appointmentId, 'startedAt', { doctorId });
 
 /**
  * PATCH /appointments/:id/complete
@@ -227,13 +330,29 @@ export const completeAppointment = async (appointmentId, doctorId, { doctorNotes
   if (appointment.status !== 'scheduled') {
     throw { status: 400, message: `Cannot complete an appointment with status '${appointment.status}'.` };
   }
+  if (appointment.date > clinicDate()) {
+    throw { status: 400, message: 'This visit is on a later day. It cannot be completed yet.' };
+  }
 
-  appointment.status = 'completed';
-  if (doctorNotes !== undefined) appointment.doctorNotes = doctorNotes;
-  if (prescription !== undefined) appointment.prescription = prescription;
-  if (followUpDate !== undefined) appointment.followUpDate = followUpDate;
+  if (followUpDate && (!isValidDateString(followUpDate) || followUpDate <= clinicDate())) {
+    throw { status: 400, message: 'The follow-up date must be a real date after today.' };
+  }
 
-  return withQueueNumber(await appointment.save());
+  const updates = { status: 'completed' };
+  if (doctorNotes !== undefined) updates.doctorNotes = doctorNotes;
+  if (prescription !== undefined) updates.prescription = prescription;
+  if (followUpDate !== undefined) updates.followUpDate = followUpDate || null;
+
+  // Conditional, so a visit cancelled at the same moment is not turned back into an active one
+  const completed = await Appointment.findOneAndUpdate(
+    { _id: appointmentId, doctorId, status: 'scheduled' },
+    { $set: updates },
+    { returnDocument: 'after' }
+  );
+  if (!completed) {
+    throw { status: 409, message: 'This appointment was just cancelled or completed. Please refresh.' };
+  }
+  return withQueueNumber(completed);
 };
 
 /**
@@ -281,29 +400,27 @@ export const adminCancelAppointment = async (appointmentId, cancelReason, incomi
   if (!mongoose.Types.ObjectId.isValid(appointmentId)) {
     throw { status: 404, message: 'Appointment not found.' };
   }
-  const appointment = await Appointment.findById(appointmentId);
-
-  if (!appointment) {
-    throw { status: 404, message: 'Appointment not found.' };
-  }
-  if (appointment.status === 'cancelled') {
-    throw { status: 400, message: 'Appointment is already cancelled.' };
-  }
-  if (appointment.status === 'completed') {
-    throw { status: 400, message: 'Cannot cancel a completed appointment.' };
-  }
   if (!cancelReason) {
+    assertCancellable(await Appointment.findById(appointmentId));
     throw { status: 400, message: 'Cancel reason is required for admin cancellation.' };
   }
+  return cancelNotStarted({ _id: appointmentId }, { cancelReason, cancelledBy: 'staff' }, incomingToken);
+};
 
-  await clinicClient.releaseSlot(appointment.slotId, incomingToken);
-
-  appointment.status = 'cancelled';
-  appointment.cancelReason = cancelReason;
-  appointment.cancelledAt = new Date();
-  appointment.cancelledBy = 'staff';
-
-  return await appointment.save();
+/**
+ * GET /appointments/stats
+ * Visits per doctor in an inclusive date range, for the admin analytics page.
+ */
+export const getVisitStats = async ({ from, to }) => {
+  if (!isValidDateString(from) || !isValidDateString(to)) {
+    throw { status: 400, message: 'from and to are required (YYYY-MM-DD).' };
+  }
+  const count = (status) => ({ $sum: { $cond: [{ $eq: ['$status', status] }, 1, 0] } });
+  const rows = await Appointment.aggregate([
+    { $match: { date: { $gte: from, $lte: to } } },
+    { $group: { _id: '$doctorId', completed: count('completed'), scheduled: count('scheduled'), cancelled: count('cancelled') } }
+  ]);
+  return rows.map(({ _id, ...counts }) => ({ doctorId: _id, ...counts }));
 };
 
 // ── Internal (service-to-service) ─────────────────────────────
@@ -327,4 +444,27 @@ export const cancelUpcomingForDoctor = async (doctorId, reason) => {
     }
   );
   return result.modifiedCount;
+};
+
+/**
+ * Cancel every upcoming appointment of an account (their own and their family's) and free the slots.
+ * Called by user-service before a patient's account is deleted. Past and completed visits are kept.
+ */
+export const cancelUpcomingForPatient = async (patientId) => {
+  const upcoming = await Appointment.find({ patientId, status: 'scheduled', date: { $gte: clinicDate() } }).select('_id').lean();
+  let cancelledCount = 0;
+  for (const { _id } of upcoming) {
+    const cancelled = await cancelAndRelease({ _id }, { cancelReason: 'The patient deleted their account.', cancelledBy: 'system' }, null);
+    if (cancelled) cancelledCount += 1;
+  }
+  return cancelledCount;
+};
+
+/** Which active appointment holds which slot, from a date onward. Used by clinic-service's slot repair job. */
+export const getActiveSlotHolders = async (from) => {
+  if (!isValidDateString(from)) {
+    throw { status: 400, message: 'from is required (YYYY-MM-DD).' };
+  }
+  const active = await Appointment.find({ date: { $gte: from }, status: { $in: ACTIVE_STATUSES } }).select('slotId').lean();
+  return active.map(({ _id, slotId }) => ({ slotId, appointmentId: String(_id) }));
 };

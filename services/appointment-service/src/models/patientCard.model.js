@@ -26,46 +26,10 @@ const patientCardSchema = new mongoose.Schema(
       default: null
     },
 
-    // ── Basic Medical Background ───────────────────────────────
-    // Patient fills this in their profile; helps doctors
-
-    bloodType: {
-      type: String,
-      enum: ['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'],
-      default: null       // e.g. 'A+' | 'B-' | 'O+' | 'AB+'
-    },
-
-    allergies: {
-      type: [String],
-      default: []         // e.g. ['Penicillin', 'Dust']
-    },
-
-    chronicConditions: {
-      type: [String],
-      default: []         // e.g. ['Diabetes', 'Hypertension']
-    },
-
-    currentMedications: {
-      type: [String],
-      default: []         // e.g. ['Metformin 500mg']
-    },
-
-    // ── Emergency Contact ──────────────────────────────────────
-    emergencyContactName: {
-      type: String,
-      default: null       // e.g. 'Abebe Kebede'
-    },
-
-    emergencyContactPhone: {
-      type: String,
-      default: null       // e.g. '+251911234567'
-      // format: +251XXXXXXXXX
-    },
-
-    emergencyContactRelationship: {
-      type: String,
-      default: null       // e.g. 'brother' | 'wife' | 'parent'
-    },
+    // Medical details (allergies, blood type, medicines, emergency contact…) are NOT stored here.
+    // user-service holds the only copy, read live by services/card.service.js. Cards created before
+    // this change may still contain old copies in the database: never show them, they can be outdated.
+    // (scripts/checkOldCardData.js lists the ones worth checking.)
 
     // ── Status ────────────────────────────────────────────────
     isActive: {
@@ -82,6 +46,9 @@ const patientCardSchema = new mongoose.Schema(
 // One card per PERSON: (account, family member). familyMemberId null = account holder.
 // Replaces the old unique index on patientId alone (see config/migrations.js).
 patientCardSchema.index({ patientId: 1, familyMemberId: 1 }, { unique: true, name: 'patient_person_unique' });
+
+// The fields a card may return. Always select these, so old medical copies are never read.
+export const CARD_FIELDS = 'cardNumber patientId familyMemberId isActive createdAt updatedAt';
 
 const PatientCard = mongoose.model('PatientCard', patientCardSchema);
 export default PatientCard;

@@ -9,7 +9,8 @@ import cookieParser from 'cookie-parser';
 import redisClient from './config/redis.js';
 import clinicRoutes from './routes/clinic.routes.js';
 import { createGeneralRateLimiter } from './middleware/rateLimiter.js';
-import { initSlotCronScheduler, runDailySlotAllocation } from './cron/slotCron.js';
+import { initSlotCronScheduler, allocateSlotWindow } from './cron/slotCron.js';
+import { initSlotRepairScheduler } from './cron/slotRepair.js';
 import swaggerUi from 'swagger-ui-express';
 import { swaggerDocument } from './config/swagger.js';
 
@@ -80,8 +81,10 @@ async function start() {
   initSlotCronScheduler();
 
   // 🚀 Run slot generation immediately on startup so slots exist right away.
-  runDailySlotAllocation(0); // today
-  runDailySlotAllocation(1); // tomorrow
+  allocateSlotWindow().catch((err) => console.error('❌ Startup slot generation failed:', err.message));
+
+  // Fix slots that no longer match their appointments (hourly, and once now)
+  initSlotRepairScheduler();
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on port ${PORT}`);

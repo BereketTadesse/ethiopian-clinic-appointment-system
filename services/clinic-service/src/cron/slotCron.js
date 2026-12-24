@@ -3,6 +3,7 @@ import Doctor from '../models/doctor.model.js';
 import Slot from '../models/slot.model.js';
 import Holiday from '../models/holiday.model.js';
 import { generateSlotsForDoctor } from '../utils/slotGenerator.js';
+import { clinicDate } from '../utils/clinicTime.js';
 
 /**
  * Automatically calculates a date offset by a specific number of days,
@@ -68,27 +69,25 @@ export const cleanExpiredSlots = async () => {
  * and pre-allocates empty 40-minute blocks for the target day.
  * Respects clinic holidays and doctor approved leaves.
  */
-export const runDailySlotAllocation = async (daysAhead = 1) => {
+export const runDailySlotAllocation = async (daysAhead = 1, doctorId = null) => {
   try {
-    // 1. Run expired slot cleanup for past unbooked slots
-    await cleanExpiredSlots();
-
-    // 2. We calculate the schedule for the target day (default = tomorrow)
+    // 1. We calculate the schedule for the target day (default = tomorrow)
     const { dateString, dayName } = getEthiopianTargetDateInfo(daysAhead);
     const label = daysAhead === 0 ? 'today' : daysAhead === 1 ? 'tomorrow' : `${daysAhead} days ahead`;
 
-    // 3. 🏖️ HOLIDAY & CLINIC CLOSURE GUARD:
+    // 2. 🏖️ HOLIDAY & CLINIC CLOSURE GUARD:
     // Check if the target day is declared as an official holiday or admin closure
     const holiday = await Holiday.findOne({ date: dateString, isClosed: true });
     if (holiday) {
+      await Slot.deleteMany({ date: dateString, status: 'available' }); // a closed day must have no open slots
       console.log(`🏖️ [Cron System] Target date ${dateString} is a registered clinic closure (${holiday.name}). Slot generation skipped.`);
       return;
     }
 
     console.log(`⏰ [Cron System] Initiating automatic slot inventory allocation for ${label}: ${dateString} (${dayName})...`);
 
-    // 4. Fetch only doctors who are active and currently accepting patients
-    const activeDoctors = await Doctor.find({ isActive: true, isAcceptingPatients: true });
+    // 3. Fetch only doctors who are active and currently accepting patients
+    const activeDoctors = await Doctor.find({ isActive: true, isAcceptingPatients: true, ...(doctorId ? { _id: doctorId } : {}) });
 
     if (activeDoctors.length === 0) {
       console.log('ℹ️ [Cron System] No active doctor profiles found in the database. Allocation skipped.');
@@ -100,7 +99,7 @@ export const runDailySlotAllocation = async (daysAhead = 1) => {
 
     console.log(`📋 [Cron System] Found ${activeDoctors.length} active doctor(s). Checking availability for ${dayName}...`);
 
-    // 5. Loop through every doctor and check if they work on that day of the week & are not on leave
+    // 4. Loop through every doctor and check if they work on that day of the week & are not on leave
     for (const doctor of activeDoctors) {
       // 🏖️ DOCTOR LEAVE GUARD: Check if the doctor has an approved leave spanning this date
       const isOnLeave = doctor.leaves?.some(l => 
@@ -108,6 +107,7 @@ export const runDailySlotAllocation = async (daysAhead = 1) => {
       );
 
       if (isOnLeave) {
+        await Slot.deleteMany({ doctorId: doctor._id, date: dateString, status: 'available' });
         skippedLeaveCount++;
         console.log(`🌴 [Cron System] Doctor ${doctor._id} is on approved leave on ${dateString}. Slot generation skipped.`);
         continue;
@@ -129,12 +129,37 @@ export const runDailySlotAllocation = async (daysAhead = 1) => {
 };
 
 /**
+ * How many days, counting today, patients can book ahead. The patient dashboard offers 7 dates.
+ */
+export const SLOT_WINDOW_DAYS = Math.max(1, Number(process.env.SLOT_WINDOW_DAYS) || 7);
+
+/**
+ * Make sure every bookable day (today .. today + SLOT_WINDOW_DAYS - 1) has its slots, for all
+ * doctors or just one. Safe to run any time: existing slots are left alone, only gaps are filled.
+ */
+export const allocateSlotWindow = async (doctorId = null) => {
+  await cleanExpiredSlots();
+  for (let daysAhead = 0; daysAhead < SLOT_WINDOW_DAYS; daysAhead += 1) {
+    await runDailySlotAllocation(daysAhead, doctorId);
+  }
+};
+
+/**
+ * Rebuild one doctor's open slots after their working days or hours changed.
+ * Booked and blocked slots are kept; new slots never overlap them.
+ */
+export const rebuildOpenSlots = async (doctorId) => {
+  await Slot.deleteMany({ doctorId, status: 'available', date: { $gte: clinicDate() } });
+  await allocateSlotWindow(doctorId);
+};
+
+/**
  * Initialize the system scheduler daemon rule.
  * Schedule string syntax: "0 0 * * *" = Executes exactly at 00:00 (Midnight) every single night.
  */
 export const initSlotCronScheduler = () => {
   cron.schedule('0 0 * * *', async () => {
-    await runDailySlotAllocation();
+    await allocateSlotWindow();
   }, {
     scheduled: true,
     timezone: "Africa/Addis_Ababa" // Forces the cron scheduler rule loop to ring exactly at midnight Ethiopian time!

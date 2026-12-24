@@ -32,7 +32,8 @@ import {
   releaseSlot, 
   blockSlots, 
   cancelBlockedSlot,
-  triggerExpiredSlotCleanup 
+  triggerExpiredSlotCleanup,
+  getSlotStats
 } from '../controllers/slot.controller.js';
 
 const router = express.Router();
@@ -138,6 +139,9 @@ router.post('/releaseSlot/:id', protectInternalOrStaff, releaseSlot);
 router.post('/blockSlots', protect, authorizeAdmin, blockSlots);
 router.post('/cancelBlockedSlot', protect, authorizeAdmin, cancelBlockedSlot);
 router.post('/cancelBlockedSlot/:id', protect, authorizeAdmin, cancelBlockedSlot);
+
+// Admin analytics: booked vs offered slots per doctor
+router.get('/admin/slot-stats', protect, authorizeAdmin, getSlotStats);
 
 // Expired slot maintenance cleanup
 router.post('/slots/cleanup-expired', protect, authorizeAdmin, triggerExpiredSlotCleanup);
