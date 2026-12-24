@@ -66,6 +66,12 @@ export const bookAppointment = async (req, res) => {
             message: 'Target user record does not exist or is not a patient account.'
           });
         }
+        if (coreUser.deletedAt) {
+          return res.status(400).json({
+            success: false,
+            message: 'This patient deleted their account. Register them again before booking.'
+          });
+        }
       } catch (err) {
         if (err.response?.status === 404) {
           return res.status(404).json({
@@ -170,7 +176,7 @@ export const cancelAppointment = async (req, res) => {
 // ── Doctor Endpoints ──────────────────────────────────────────
 
 /**
- * @desc    Doctor sees today's remaining queue, ordered by appointment time
+ * @desc    Doctor sees today's waiting and completed visits, ordered by appointment time
  * @route   GET /api/appointments/my-queue
  * @access  Private (Doctor Only)
  */
@@ -178,7 +184,7 @@ export const getDoctorQueue = async (req, res) => {
   try {
     const doctorId = req.user.id;
 
-    const queue = await appointmentService.getDoctorTodayQueue(doctorId);
+    const queue = await appointmentService.getDoctorDayQueue(doctorId, req.query.day);
 
     return res.status(200).json({
       success: true,
@@ -190,6 +196,34 @@ export const getDoctorQueue = async (req, res) => {
       success: false,
       message: error.message || 'Failed to fetch doctor queue.'
     });
+  }
+};
+
+/**
+ * @desc    Front desk marks today's patient as arrived
+ * @route   PATCH /api/appointments/:id/check-in
+ * @access  Private (Admin or Receptionist)
+ */
+export const checkInAppointment = async (req, res) => {
+  try {
+    const data = await appointmentService.checkInAppointment(req.params.id);
+    return res.status(200).json({ success: true, message: 'Patient marked as arrived.', data });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, message: error.message || 'Failed to check in the patient.' });
+  }
+};
+
+/**
+ * @desc    Doctor starts one of today's visits
+ * @route   PATCH /api/appointments/:id/start
+ * @access  Private (Doctor Only)
+ */
+export const startAppointment = async (req, res) => {
+  try {
+    const data = await appointmentService.startAppointment(req.params.id, req.user.id);
+    return res.status(200).json({ success: true, message: 'Visit started.', data });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, message: error.message || 'Failed to start the visit.' });
   }
 };
 
@@ -360,4 +394,48 @@ export const cancelUpcomingForDoctorInternal = async (req, res) => {
     message: `Cancelled ${cancelledCount} upcoming appointment(s) for doctor ${doctorId}.`,
     cancelledCount
   });
+};
+
+/**
+ * @desc    Cancel an account's upcoming appointments before user-service deletes it
+ * @route   PATCH /api/appointments/internal/patients/:patientId/cancel-upcoming
+ * @access  Internal services only (x-internal-service-secret)
+ */
+export const cancelUpcomingForPatientInternal = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.patientId)) {
+      return res.status(400).json({ success: false, message: 'Invalid patient id.' });
+    }
+    const cancelledCount = await appointmentService.cancelUpcomingForPatient(req.params.patientId);
+    return res.status(200).json({ success: true, cancelledCount });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, message: error.message || 'Could not cancel the appointments.' });
+  }
+};
+
+/**
+ * @desc    Admin analytics: completed / scheduled / cancelled visits per doctor in a date range
+ * @route   GET /api/appointments/stats?from=YYYY-MM-DD&to=YYYY-MM-DD
+ * @access  Private (Admin Only)
+ */
+export const getAppointmentStats = async (req, res) => {
+  try {
+    const data = await appointmentService.getVisitStats(req.query);
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, message: error.message || 'Failed to fetch statistics.' });
+  }
+};
+
+/**
+ * @desc    Internal: slots held by active appointments, so clinic-service can repair mismatched slots
+ * @route   GET /api/appointments/internal/active-slots?from=YYYY-MM-DD
+ * @access  Internal services only (x-internal-service-secret)
+ */
+export const getActiveSlotsInternal = async (req, res) => {
+  try {
+    return res.status(200).json({ success: true, data: await appointmentService.getActiveSlotHolders(req.query.from) });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, message: error.message || 'Failed to list active slots.' });
+  }
 };

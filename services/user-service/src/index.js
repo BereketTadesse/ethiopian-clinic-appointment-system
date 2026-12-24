@@ -20,7 +20,7 @@ const app = express();
 
 app.set('trust proxy', 1); // ✅ Trust first proxy hop (Docker gateway / Render's load balancer)
 
-const PORT = process.env.PORT || 3001;
+const PORT = process.env.PORT || process.env.USER_PORT || 3001;
 
 // 1. Global Middleware Layers
 // Security headers. CSP is disabled because this is a JSON API (and Swagger UI needs inline assets).

@@ -68,14 +68,13 @@ const updateMyCard = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: 'Medical card attributes successfully updated and synchronized with Master User records.',
+      message: 'Medical card attributes successfully updated.',
       data: updatedCard
     });
   } catch (error) {
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: 'Failed to append update changes to medical history records.',
-      error: error.message
+      message: error.status ? error.message : 'Failed to update the medical details.'
     });
   }
 };

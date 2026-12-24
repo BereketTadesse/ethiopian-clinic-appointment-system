@@ -26,6 +26,9 @@ const patientProfileSchema = new mongoose.Schema({
             type: String
         }
     },
+    chronicConditions: [String],
+    pastSurgeries: [String],
+    pregnancyStatus: { type: String, enum: ['not_pregnant', 'pregnant', 'breastfeeding', null] },
     medicalHistory: [{
         date: {
             type: Date

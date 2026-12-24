@@ -26,6 +26,14 @@ export const generateSlotsForDoctor = async (doctor, dateStr) => {
   const breakStartMinutes = breakStart ? timeToMinutes(breakStart) : null;
   const breakEndMinutes = breakEnd ? timeToMinutes(breakEnd) : null;
 
+  // Slots from an earlier deactivation were once kept as 'cancelled'; they would block this time forever.
+  await Slot.deleteMany({ doctorId: doctor._id, date: dateStr, status: 'cancelled' });
+
+  // Never create a slot that overlaps one already there (e.g. booked before the shift changed)
+  const existing = (await Slot.find({ doctorId: doctor._id, date: dateStr }).select('startTime endTime').lean())
+    .map((s) => ({ start: timeToMinutes(s.startTime), end: timeToMinutes(s.endTime) }));
+  const overlapsExisting = (start, end) => existing.some((s) => start < s.end && end > s.start);
+
   const slotsToCreate = [];
 
   // Loop forward while there is enough time left in the shift to fit a full 40-minute session
@@ -50,13 +58,15 @@ export const generateSlotsForDoctor = async (doctor, dateStr) => {
     const startTimeStr = minutesToTime(slotStart);
     const endTimeStr = minutesToTime(slotEnd);
 
-    slotsToCreate.push({
-      doctorId: doctor._id,
-      date: dateStr,
-      startTime: startTimeStr,
-      endTime: endTimeStr,
-      status: 'available'
-    });
+    if (!overlapsExisting(slotStart, slotEnd)) {
+      slotsToCreate.push({
+        doctorId: doctor._id,
+        date: dateStr,
+        startTime: startTimeStr,
+        endTime: endTimeStr,
+        status: 'available'
+      });
+    }
 
     // Move the clock forward by 40 minutes for the next patient!
     currentMinutes += SLOT_DURATION;

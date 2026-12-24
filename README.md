@@ -194,7 +194,8 @@ Located in `services/clinic-service/src/cron/slotCron.js`, this scheduled job en
 - Scheduled with expression: `0 0 * * *` (Runs every midnight).
 - Explicitly binds `timezone: "Africa/Addis_Ababa"`.
 - Calculates date targets using Ethiopian timezone offsets (`UTC+3`).
-- On server startup, immediately executes for **Today** and **Tomorrow** so slots are ready without waiting for midnight.
+- Every run, and every server startup, fills the next **7 days** (`SLOT_WINDOW_DAYS`), matching the dates patients can choose.
+- Slots are also refreshed when a doctor is added or reactivated, changes hours, or has a leave or holiday removed.
 - Guarded by MongoDB compound unique index `{ doctorId: 1, date: 1, startTime: 1 }` to guarantee idempotency.
 
 ### Booking Orchestration & Two-Phase Rollback Safety
@@ -241,7 +242,7 @@ In `services/appointment-service/src/services/card.service.js`:
 | `POST` | `/api/users/forgot-password`| Public | Send password reset token to email |
 | `POST` | `/api/users/reset-password/:token` | Public | Reset password with token |
 | `POST` | `/api/users/change-password` | Private | Change password for logged-in user |
-| `DELETE`| `/api/users/delete-me` | Private | Self-delete account |
+| `DELETE`| `/api/users/delete-me` | Private | Self-delete account (patients: removes the login, keeps the medical record) |
 | `GET` | `/api/users/public-doctor-account/:id` | Public | Fetch public profile for a doctor |
 
 #### Profile & Health Information
@@ -267,6 +268,7 @@ In `services/appointment-service/src/services/card.service.js`:
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/users/getUsers` | Admin | List all registered users across the system |
 | `PATCH`| `/api/users/admin/update-user-status/:id` | Admin | Activate or deactivate a user account |
+| `GET` | `/api/users/admin/stats?from=&to=` | Admin | New patients by gender and age group |
 
 ---
 
@@ -297,6 +299,7 @@ In `services/appointment-service/src/services/card.service.js`:
 | `POST` | `/api/clinics/releaseSlot` | Private | Release a booked slot back to `available` |
 | `POST` | `/api/clinics/blockSlots` | Admin | Block a time window from patient booking |
 | `POST` | `/api/clinics/cancelBlockedSlot` | Admin | Unblock a previously blocked slot |
+| `GET` | `/api/clinics/admin/slot-stats?from=&to=` | Admin | Offered vs booked slots per doctor |
 
 ---
 
@@ -321,8 +324,10 @@ In `services/appointment-service/src/services/card.service.js`:
 #### Doctor Clinical Workstation
 | Method | Endpoint | Access | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/appointments/my-queue` | Doctor | View today's queue ordered chronologically (`1, 2, 3...`) |
+| `GET` | `/api/appointments/my-queue` | Doctor | View today's waiting and completed visits in time order (`1, 2, 3...`) |
 | `GET` | `/api/appointments/:id` | Doctor | View consultation details & full patient card history |
+| `PATCH`| `/api/appointments/:id/check-in` | Admin / Receptionist | Mark today's patient as arrived |
+| `PATCH`| `/api/appointments/:id/start` | Doctor | Start one of today's visits |
 | `PATCH`| `/api/appointments/:id/complete` | Doctor | Mark visit completed; save notes, prescription & follow-up |
 
 #### Admin Appointment Controls
@@ -346,7 +351,7 @@ In `services/appointment-service/src/services/card.service.js`:
 - **`Slot`**: Atomic 40-minute unit (`doctorId`, `date`, `startTime`, `endTime`, `status: available|reserved|booked|blocked`, `appointmentId`).
 
 ### Appointment Service Models
-- **`PatientCard`**: The permanent digital card record (`cardNumber: CLN-YYYY-NNNNN`, `patientId`, emergency info, blood type).
+- **`PatientCard`**: Permanent card number (`CLN-YYYY-NNNNN`) for one person (`patientId` + `familyMemberId`). It stores no medical details: those live only in user-service and are read live. If they cannot be read, the card returns `medicalStatus: 'unavailable'`.
 - **`Appointment`**: The booking entity (`cardNumber`, `patientId`, `doctorId`, `slotId` [unique], `date`, `startTime`, `endTime`, `queueNumber`, `status`, `doctorNotes`, `prescription`).
 
 ---
@@ -362,6 +367,7 @@ Create a `.env` file in the root directory or inside each individual service dir
 # ENVIRONMENT & GENERAL
 # =============================================================
 NODE_ENV=development
+# One or more site addresses, comma-separated. Put the main site first: email links use it.
 FRONTEND_URL=http://localhost:3000
 
 # =============================================================
@@ -385,7 +391,7 @@ REDIS_URL=redis://localhost:6379
 # =============================================================
 # SERVICE PORTS
 # =============================================================
-PORT=3001
+USER_PORT=3001
 CLINIC_PORT=3002
 APPOINTMENT_PORT=3003
 
@@ -415,7 +421,7 @@ CLOUDINARY_API_SECRET=your_cloudinary_api_secret
 ### Prerequisites
 - **Node.js**: `v20.x LTS` or higher
 - **npm**: `v10.x` or higher
-- **MongoDB**: Local MongoDB instance or free MongoDB Atlas cluster
+- **MongoDB**: free MongoDB Atlas cluster, or a local MongoDB running as a **replica set** (registration uses transactions; Docker Compose below sets this up)
 - **Redis**: Local Redis server or cloud Redis (e.g., Upstash / Render Redis)
 - **Git**
 
@@ -491,15 +497,21 @@ To spin up all services, MongoDB databases, and Redis locally with a single comm
 docker compose up --build
 ```
 
+MongoDB runs as a single-node replica set. To connect from your machine, use `mongodb://localhost:27017/?directConnection=true`.
+Without a `BREVO_API_KEY`, account verification links are printed in the log: `docker compose logs user-service`.
+
 ---
 
 ## 🔄 CI/CD Automation
 
-The project includes an automated GitHub Actions workflow in `.github/workflows/appointment-ci-cd.yml` configured to:
+`.github/workflows/ci.yml` runs the tests of all three services and builds the frontend on every push and pull request to `main`.
+
+`.github/workflows/appointment-ci-cd.yml` publishes the appointment-service image. It is configured to:
 1. Trigger automatically on code pushes and pull requests affecting `services/appointment-service/**`.
 2. Configure **Docker Buildx** and Docker Hub authentication.
-3. Build the container image using GitHub Actions cache (`type=gha`).
-4. Publish multi-tagged images (`latest` and git commit SHA) directly to Docker Hub upon merge to `main`.
+3. Run the test suite, and stop if it fails.
+4. Build the container image using GitHub Actions cache (`type=gha`).
+5. Publish multi-tagged images (`latest` and git commit SHA) directly to Docker Hub upon merge to `main`.
 
 ---
 
@@ -511,6 +523,8 @@ The project includes an automated GitHub Actions workflow in `.github/workflows/
 - **Idempotency & Race Condition Prevention**:
   - Slot compound index `{ doctorId: 1, date: 1, startTime: 1 }` blocks duplicate slot creation.
   - Appointment unique index `{ slotId: 1 }` prevents concurrent double-booking of the exact same slot.
+  - Appointment unique index `{ patientId, familyMemberId, doctorId, date }` (active only) allows one booking per person, doctor and day.
+  - An hourly job in the clinic service repairs slots that no longer match their appointments.
   - Automatic rollback safely reverts slots to `available` if booking fails mid-flight.
 
 ---

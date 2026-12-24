@@ -303,8 +303,9 @@ const updateClinicProfile = async (req, res) => {
     }
 
     // Direct URL strings fallback if no binary file was attached
-    if (logo && (!req.files || !req.files['logo'])) clinic.media.logo = logo;
-    if (coverImage && (!req.files || !req.files['coverImage'])) clinic.media.coverImage = coverImage;
+    // An empty value removes the image, so the standard logo (or no cover) is shown again
+    if (logo !== undefined && (!req.files || !req.files['logo'])) clinic.media.logo = logo;
+    if (coverImage !== undefined && (!req.files || !req.files['coverImage'])) clinic.media.coverImage = coverImage;
 
     // Save modifications down to Atlas
     const updatedClinic = await clinic.save();

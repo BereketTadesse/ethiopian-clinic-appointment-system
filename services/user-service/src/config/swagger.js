@@ -85,6 +85,20 @@ export const swaggerDocument = {
           name: { type: 'string', example: 'Almaz Kebede' },
           phoneNumber: { type: 'string', example: '+251911000003' },
           address: { type: 'string', example: 'Bole, Addis Ababa' },
+          firstName: { type: 'string', example: 'Almaz', description: 'With fatherName and grandfatherName, rebuilds `name`' },
+          fatherName: { type: 'string', example: 'Kebede' },
+          grandfatherName: { type: 'string', example: 'Tadesse' },
+          region: { type: 'string', example: 'Addis Ababa', description: 'With the fields below, rebuilds `address`' },
+          zone: { type: 'string', example: 'Bole', description: 'Zone or sub-city' },
+          woreda: { type: 'string', example: '03' },
+          kebele: { type: 'string', example: '05' },
+          houseNumber: { type: 'string', example: '123' },
+          nationalId: { type: 'string', example: '123456789012', description: 'Fayda ID, 12 or 16 digits' },
+          healthDataConsent: { type: 'boolean', enum: [true] },
+          chronicConditions: { type: 'array', items: { type: 'string' }, example: ['Asthma'] },
+          pastSurgeries: { type: 'array', items: { type: 'string' }, example: ['Appendectomy 2015'] },
+          pregnancyStatus: { type: 'string', nullable: true, enum: ['not_pregnant', 'pregnant', 'breastfeeding'] },
+          medications: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, dosage: { type: 'string' } } } },
           bloodType: { type: 'string', enum: ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'], example: 'O+' },
           allergies: { type: 'array', items: { type: 'string' }, example: ['Penicillin', 'Dust'] },
           emergencyContact: {
@@ -359,10 +373,10 @@ export const swaggerDocument = {
     '/api/users/delete-me': {
       delete: {
         tags: ['Profile & Medical Details'],
-        summary: 'Soft-delete own account',
+        summary: 'Delete own account. For patients the login is removed and the medical record is kept',
         security: [{ BearerAuth: [] }],
         responses: {
-          200: { description: 'Account deactivated' }
+          200: { description: 'Account deleted' }
         }
       }
     },

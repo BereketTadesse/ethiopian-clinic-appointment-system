@@ -76,14 +76,15 @@ export const clinicClient = {
 
   /**
    * Release a slot back to 'available' (cancellation, or rollback after a failed save).
+   * Only frees it if `appointmentId` is the one holding it.
    * @returns true if released
    */
-  releaseSlot: async (slotId, incomingToken) => {
+  releaseSlot: async (slotId, incomingToken, appointmentId) => {
     const headers = buildHeaders(incomingToken);
     try {
       const response = await axios.patch(
         `${CLINIC_API_URL}/slots/${slotId}/status`,
-        { status: 'available', appointmentId: null },
+        { status: 'available', appointmentId: String(appointmentId) },
         { headers, timeout: CLINIC_TIMEOUT_MS }
       );
       if (response.data && response.data.success) {
@@ -92,13 +93,18 @@ export const clinicClient = {
       }
       return false;
     } catch (error) {
+      const failure = toFailure(error);
+      if (failure.status >= 400 && failure.status < 500) {
+        console.error(`❌ Slot ${slotId} was not released: [${failure.status}] ${failure.message}`);
+        return false; // a definite answer (not found, or held by another appointment): retrying won't help
+      }
       // Secondary fallback to POST /releaseSlot/:id
       try {
-        await axios.post(`${CLINIC_API_URL}/releaseSlot/${slotId}`, { slotId }, { headers, timeout: CLINIC_TIMEOUT_MS });
+        await axios.post(`${CLINIC_API_URL}/releaseSlot/${slotId}`, { slotId, appointmentId: String(appointmentId) }, { headers, timeout: CLINIC_TIMEOUT_MS });
         console.log(`♻️ Released slot ${slotId} back to inventory (fallback).`);
         return true;
       } catch (fallbackErr) {
-        console.error(`❌ Critical: Failed to release slot ${slotId}: ${toFailure(error).message}`);
+        console.error(`❌ Critical: Failed to release slot ${slotId}: ${failure.message}`);
         return false;
       }
     }

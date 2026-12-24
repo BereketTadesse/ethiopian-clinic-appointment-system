@@ -31,6 +31,16 @@ const {
   APPOINTMENT_SERVICE_MONGO_URI
 } = process.env;
 
+// The default passwords are published in this repository, so they are only for a database on this machine.
+// Seeding also RESETS these accounts' passwords, so a shared or live database needs its own.
+const isLocalDatabase = /^mongodb:\/\/([^@/]*@)?(localhost|127\.0\.0\.1|mongo)([:/?]|$)/.test(USER_SERVICE_MONGO_URI || '');
+const seedPassword = (variable, localDefault) => {
+  if (process.env[variable]) return process.env[variable];
+  if (isLocalDatabase) return localDefault;
+  console.error(`❌ ${variable} is not set. Set your own password to seed a database that is not on this machine.`);
+  process.exit(1);
+};
+
 if (!USER_SERVICE_MONGO_URI || !CLINIC_SERVICE_MONGO_URI) {
   console.error('❌ Missing USER_SERVICE_MONGO_URI or CLINIC_SERVICE_MONGO_URI in .env');
   process.exit(1);
@@ -135,9 +145,9 @@ async function runMigration() {
 
   // Hash passwords
   const salt = await bcrypt.genSalt(10);
-  const adminPass = await bcrypt.hash('Admin@123456', salt);
-  const doctorPass = await bcrypt.hash('Doctor@123456', salt);
-  const patientPass = await bcrypt.hash('Patient@123456', salt);
+  const adminPass = await bcrypt.hash(seedPassword('SEED_ADMIN_PASSWORD', 'Admin@123456'), salt);
+  const doctorPass = await bcrypt.hash(seedPassword('SEED_DOCTOR_PASSWORD', 'Doctor@123456'), salt);
+  const patientPass = await bcrypt.hash(seedPassword('SEED_PATIENT_PASSWORD', 'Patient@123456'), salt);
 
   console.log('🌱 Seeding initial user accounts...');
 
@@ -347,9 +357,9 @@ async function runMigration() {
   console.log('   DATABASE MIGRATION & SEEDING COMPLETED SUCCESSFULLY!');
   console.log('   =========================================================');
   console.log('   Credentials Created:');
-  console.log('   1. 👑 Admin:   admin@clinic.et          / Admin@123456');
-  console.log('   2. 🩺 Doctor:  doctor.abebe@clinic.et   / Doctor@123456');
-  console.log('   3. 🧑 Patient: patient.almaz@gmail.com  / Patient@123456');
+  console.log('   1. 👑 Admin:   admin@clinic.et          / ' + (process.env.SEED_ADMIN_PASSWORD ? '(SEED_ADMIN_PASSWORD)' : 'Admin@123456'));
+  console.log('   2. 🩺 Doctor:  doctor.abebe@clinic.et   / ' + (process.env.SEED_DOCTOR_PASSWORD ? '(SEED_DOCTOR_PASSWORD)' : 'Doctor@123456'));
+  console.log('   3. 🧑 Patient: patient.almaz@gmail.com  / ' + (process.env.SEED_PATIENT_PASSWORD ? '(SEED_PATIENT_PASSWORD)' : 'Patient@123456'));
   console.log(`   Slots Created: ${totalSlotsCreated} available slots across today and upcoming days.`);
   console.log('   =========================================================\n');
 }

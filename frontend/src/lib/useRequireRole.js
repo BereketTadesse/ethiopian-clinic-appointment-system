@@ -4,10 +4,11 @@ import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
 
-const HOME_BY_ROLE = {
+export const HOME_BY_ROLE = {
   admin: '/admin/dashboard',
   receptionist: '/reception/dashboard',
   doctor: '/doctor/dashboard',
+  technician: '/lab',
   patient: '/dashboard'
 };
 

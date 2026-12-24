@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # CareSync Ethiopia - Deployed Service Automated Smoke Test Script
-# Usage: ./scripts/test-deployed.sh https://<your-service-name>.onrender.com
+# Usage: DEPLOYED_ADMIN_PASSWORD=... ./scripts/test-deployed.sh https://<your-service-name>.onrender.com
 # ==============================================================================
 
 TARGET_URL="${1:-}"
@@ -70,7 +70,7 @@ echo "   Attempting login with: admin@clinic.et"
 
 LOGIN_RESPONSE=$(curl -s -X POST "$TARGET_URL/api/users/login" \
   -H "Content-Type: application/json" \
-  -d '{"email":"admin@clinic.et","password":"Admin@123456"}')
+  -d "{\"email\":\"admin@clinic.et\",\"password\":\"$DEPLOYED_ADMIN_PASSWORD\"}")
 
 ACCESS_TOKEN=$(echo "$LOGIN_RESPONSE" | grep -o '"accessToken":"[^"]*' | cut -d'"' -f4)
 
@@ -78,20 +78,9 @@ if [ -n "$ACCESS_TOKEN" ]; then
   echo -e "   ${GREEN}PASSED: Login successful! JWT Access Token received.${NC}"
   echo "   Token Prefix: ${ACCESS_TOKEN:0:28}..."
 else
-  # Check if another seeded account works
-  echo -e "   ${YELLOW}Default admin login returned: $LOGIN_RESPONSE${NC}"
-  echo "   Attempting login with doctor account: doctor.abebe@clinic.et..."
-  LOGIN_RESPONSE=$(curl -s -X POST "$TARGET_URL/api/users/login" \
-    -H "Content-Type: application/json" \
-    -d '{"email":"doctor.abebe@clinic.et","password":"Doctor@123456"}')
-  ACCESS_TOKEN=$(echo "$LOGIN_RESPONSE" | grep -o '"accessToken":"[^"]*' | cut -d'"' -f4)
-
-  if [ -n "$ACCESS_TOKEN" ]; then
-    echo -e "   ${GREEN}PASSED: Doctor login successful! JWT Token received.${NC}"
-  else
-    echo -e "   ${RED}FAILED: Could not retrieve Access Token.${NC}"
-    echo "   Response: $LOGIN_RESPONSE"
-  fi
+  echo -e "   ${RED}FAILED: Could not retrieve Access Token.${NC}"
+  echo "   Set DEPLOYED_ADMIN_PASSWORD to this service's admin password to run the login checks."
+  echo "   Response: $LOGIN_RESPONSE"
 fi
 
 echo ""

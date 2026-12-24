@@ -3,6 +3,7 @@ import Doctor from '../models/doctor.model.js';
 import Slot from '../models/slot.model.js';
 import Holiday from '../models/holiday.model.js';
 import { generateSlotsForDoctor } from '../utils/slotGenerator.js';
+import { allocateSlotWindow, rebuildOpenSlots } from '../cron/slotCron.js';
 import mongoose from 'mongoose';
 import axios from 'axios';
 
@@ -33,6 +34,8 @@ const cancelUpcomingAppointments = async (doctorId) => {
   );
   return response.data?.cancelledCount ?? 0;
 };
+
+const SCHEDULE_FIELDS = ['availableDays', 'startTime', 'endTime', 'breakStart', 'breakEnd'];
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -181,6 +184,7 @@ const createDoctorProfile = async (req, res) => {
       breakStart,
       breakEnd
     });
+    await allocateSlotWindow(newDoctor._id); // bookable right away, not only after midnight
     return res.status(201).json({
       success: true,
       message: 'Doctor clinical profile established successfully.',
@@ -277,6 +281,8 @@ const getDoctorById = async (req, res) => {
         availableDays: doctor.availableDays,
         startTime: doctor.startTime,
         endTime: doctor.endTime,
+        breakStart: doctor.breakStart,
+        breakEnd: doctor.breakEnd,
         isAcceptingPatients: doctor.isAcceptingPatients,
 
         // Personal profile details stitched dynamically from User Service DB
@@ -319,9 +325,9 @@ const doctorSelfUpdate = async (req, res) => {
     if (breakStart !== undefined) doctor.breakStart = breakStart;
     if (breakEnd !== undefined) doctor.breakEnd = breakEnd;
 
+    const scheduleChanged = SCHEDULE_FIELDS.some((field) => doctor.isModified(field));
     const updatedDoctor = await doctor.save();
-
-    // TODO: If schedule changes, trigger a slot re-generation window!
+    if (scheduleChanged) await rebuildOpenSlots(doctor._id);
 
     return res.status(200).json({
       success: true,
@@ -350,7 +356,9 @@ const updateDoctorProfile = async (req, res) => {
     if (endTime) doctor.endTime = endTime;
     if (breakStart !== undefined) doctor.breakStart = breakStart;
     if (breakEnd !== undefined) doctor.breakEnd = breakEnd;
+    const scheduleChanged = SCHEDULE_FIELDS.some((field) => doctor.isModified(field));
     const updatedDoctor = await doctor.save();
+    if (scheduleChanged) await rebuildOpenSlots(doctor._id);
     return res.status(200).json({
       success: true,
       message: 'The Doctor\'s clinical profile has been updated successfully.',
@@ -438,9 +446,10 @@ const toggleDoctorStatus = async (req, res) => {
     if (clinicStatusChanged) {
       doctor.isActive = isActive;
       doctor.isAcceptingPatients = isActive;
-      // When deactivating, the pre-save hook cancels all future slots.
+      // When deactivating, the post-save hook removes all future slots.
       await doctor.save();
     }
+    if (isActive) await allocateSlotWindow(doctor._id); // reopen the bookable days
 
     const action = clinicStatusChanged
       ? (isActive ? 'activated' : 'deactivated')
@@ -941,6 +950,7 @@ const deleteDoctorLeave = async (req, res) => {
     }
 
     await doctor.save();
+    await allocateSlotWindow(doctor._id); // days that were on leave become bookable again
 
     return res.status(200).json({
       success: true,

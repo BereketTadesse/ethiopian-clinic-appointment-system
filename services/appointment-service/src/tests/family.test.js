@@ -223,8 +223,120 @@ describe('Cards are per person', () => {
     expect(state.profileWrites[0].method).toBe('PATCH');
     expect(state.profileWrites[0].url).toMatch(new RegExp(`/family-member-profile/${son}$`));
     expect(state.profileWrites[0].body).toEqual({ bloodType: 'B+', chronicConditions: ['Asthma', 'Eczema'] });
-    expect((await PatientCard.findOne({ patientId: mom, familyMemberId: son })).bloodType).toBe('B+');
-    expect((await PatientCard.findOne({ patientId: mom, familyMemberId: null })).bloodType).toBeNull();
+    expect(res.body.data).toMatchObject({ bloodType: 'B+', allergies: ['Peanuts'], medicalStatus: 'loaded' });
+    const momCard = await request(app).get('/api/cards/me').set('Authorization', tokenFor(mom, 'patient'));
+    expect(momCard.body.data.bloodType).toBe('O+');
+  });
+});
+
+describe('Account deletion', () => {
+  const url = (id) => `/api/appointments/internal/patients/${id}/cancel-upcoming`;
+
+  it("cancels the whole family's upcoming visits and frees the slots, for this account only", async () => {
+    const mom = newId();
+    const other = newId();
+    const son = addFamilyMember(mom, { fullName: 'Dawit' });
+    const date = daysFromToday(2);
+    const booked = [(await book(mom, date)).body.data, (await book(mom, date, { familyMemberId: son })).body.data];
+    const others = (await book(other, date)).body.data;
+    const done = (await book(mom, daysFromToday(3))).body.data; // one visit per doctor and day
+    await Appointment.updateOne({ _id: done._id }, { status: 'completed' });
+
+    expect((await request(app).patch(url(mom)).set('Authorization', tokenFor(mom, 'patient'))).statusCode).toBe(403);
+    const res = await request(app).patch(url(mom)).set('x-internal-service-secret', 'test-internal-secret').send({});
+
+    expect(res.body).toMatchObject({ success: true, cancelledCount: 2 });
+    for (const a of booked) {
+      expect((await Appointment.findById(a._id)).status).toBe('cancelled');
+      expect(state.slots.get(a.slotId).status).toBe('available');
+    }
+    expect((await Appointment.findById(done._id)).status).toBe('completed');
+    expect((await Appointment.findById(others._id)).status).toBe('scheduled');
+    expect(state.slots.get(others.slotId).status).toBe('booked');
+  });
+});
+
+describe('Medical details on the card', () => {
+  it("the doctor sees the account holder's conditions, medicines, surgeries and pregnancy", async () => {
+    const mom = newId();
+    state.profiles.set(mom, { chronicConditions: ['Diabetes'], medications: [{ name: 'Metformin 500 mg' }], pastSurgeries: ['Caesarean 2019'], pregnancyStatus: 'pregnant' });
+    const appt = (await book(mom, daysFromToday(2))).body.data;
+    const res = await request(app).get(`/api/cards/${appt.cardNumber}`).set('Authorization', tokenFor(DOCTOR, 'doctor'));
+    expect(res.body.data).toMatchObject({
+      chronicConditions: ['Diabetes'], currentMedications: ['Metformin 500 mg'], pastSurgeries: ['Caesarean 2019'], pregnancyStatus: 'pregnant'
+    });
+  });
+});
+
+describe('Medical details have one source: user-service', () => {
+  const OLD_COPY = { allergies: ['OLD-ALLERGY'], bloodType: 'AB-', currentMedications: ['OLD-MEDICINE'], emergencyContactName: 'OLD-NAME' };
+  const cardOf = (id, member) => request(app).get('/api/cards/me').query(member ? { familyMemberId: member } : {}).set('Authorization', tokenFor(id, 'patient'));
+  const update = (id, body, member) =>
+    request(app).put('/api/cards/me').query(member ? { familyMemberId: member } : {}).set('Authorization', tokenFor(id, 'patient')).send(body);
+  /** A patient whose card was created by the old version and still has a medical copy in the database. */
+  const seedOldCard = async (profile) => {
+    const patient = newId();
+    state.profiles.set(patient, { name: 'Almaz', ...profile });
+    const appt = (await book(patient, daysFromToday(2))).body.data;
+    await PatientCard.collection.updateOne({ cardNumber: appt.cardNumber }, { $set: OLD_COPY });
+    return { patient, cardNumber: appt.cardNumber };
+  };
+  const asDoctor = (cardNumber) => request(app).get(`/api/cards/${cardNumber}`).set('Authorization', tokenFor(DOCTOR, 'doctor'));
+
+  it('details cleared in the profile are shown as cleared, never the old card copy', async () => {
+    const { cardNumber } = await seedOldCard({ allergies: [] });
+    const { body } = await asDoctor(cardNumber);
+    expect(body.data).toMatchObject({ allergies: [], bloodType: null, currentMedications: [], emergencyContactName: null, medicalStatus: 'loaded' });
+    expect(JSON.stringify(body)).not.toMatch(/OLD-|AB-/);
+  });
+
+  it('when user-service is down the card says "unavailable" and shows no medical details at all', async () => {
+    const { patient, cardNumber } = await seedOldCard({ allergies: ['Penicillin'] });
+    state.userServiceDown = true;
+    for (const res of [await asDoctor(cardNumber), await cardOf(patient)]) {
+      expect(res.statusCode).toBe(200);
+      expect(res.body.data).toMatchObject({ cardNumber, medicalStatus: 'unavailable' });
+      expect(res.body.data).not.toHaveProperty('allergies');
+      expect(JSON.stringify(res.body)).not.toMatch(/OLD-|AB-/);
+    }
+  });
+
+  it('the family card list contains no medical details', async () => {
+    const { patient } = await seedOldCard({});
+    const res = await request(app).get('/api/cards/family').set('Authorization', tokenFor(patient, 'patient'));
+    expect(res.body.count).toBe(1);
+    expect(JSON.stringify(res.body)).not.toMatch(/OLD-|AB-|allergies/);
+  });
+
+  it('medicines changed on the card reach the profile, keeping the dosage of unchanged ones', async () => {
+    const { patient, cardNumber } = await seedOldCard({ medications: [{ name: 'Metformin', dosage: '500mg' }, { name: 'Aspirin' }] });
+    const res = await update(patient, { currentMedications: ['Metformin 500mg', 'Insulin'] });
+    expect(res.statusCode).toBe(200);
+    expect(state.profiles.get(patient).medications).toEqual([{ name: 'Metformin', dosage: '500mg' }, { name: 'Insulin' }]);
+    expect((await asDoctor(cardNumber)).body.data.currentMedications).toEqual(['Metformin 500mg', 'Insulin']);
+  });
+
+  it('changing part of the emergency contact keeps the saved rest, not the old card copy', async () => {
+    const { patient } = await seedOldCard({ emergencyContact: { name: 'Abebe', phoneNumber: '0911000000', relationship: 'brother' } });
+    await update(patient, { emergencyContactPhone: '0922000000' });
+    expect(state.profileWrites[0].body).toEqual({ emergencyContact: { name: 'Abebe', phoneNumber: '0922000000', relationship: 'brother' } });
+  });
+
+  it('creates the first medical profile of a family member', async () => {
+    const mom = newId();
+    const son = addFamilyMember(mom, { fullName: 'Dawit' });
+    await book(mom, daysFromToday(2), { familyMemberId: son });
+    expect((await update(mom, { allergies: ['Peanuts'] }, son)).body.data.allergies).toEqual(['Peanuts']);
+    expect(state.profileWrites.map((w) => w.method)).toEqual(['PATCH', 'POST']);
+  });
+
+  it('reports rejected values and outages, and saves nothing', async () => {
+    const { patient } = await seedOldCard({});
+    expect(await update(patient, { bloodType: 'bad' })).toMatchObject({ statusCode: 400, body: { message: 'Invalid blood type' } });
+    expect((await update(patient, { currentMedications: 'Aspirin' })).statusCode).toBe(400);
+    state.userServiceDown = true;
+    expect((await update(patient, { allergies: ['Dust'] })).statusCode).toBe(503);
+    expect(state.profileWrites).toHaveLength(0);
   });
 });
 

@@ -1,5 +1,33 @@
-import Appointment from '../models/appointment.model.js';
+import Appointment, { ACTIVE_STATUSES, PERSON_DAY_INDEX } from '../models/appointment.model.js';
 import PatientCard from '../models/patientCard.model.js';
+
+/**
+ * Build the Appointment indexes. If patients already hold duplicate bookings (made before the
+ * per-person-per-day index existed), that one index cannot be built: list the bookings so staff can
+ * cancel the extras, and keep the service running. It is built on the next start after the cleanup.
+ */
+const createAppointmentIndexes = async () => {
+  try {
+    await Appointment.createIndexes();
+  } catch (err) {
+    if (err.code !== 11000 || !err.message.includes(PERSON_DAY_INDEX)) throw err;
+    const duplicates = await Appointment.aggregate([
+      { $match: { status: { $in: ACTIVE_STATUSES } } },
+      {
+        $group: {
+          _id: { patientId: '$patientId', familyMemberId: { $ifNull: ['$familyMemberId', null] }, doctorId: '$doctorId', date: '$date' },
+          ids: { $push: '$_id' }
+        }
+      },
+      { $match: { 'ids.1': { $exists: true } } }
+    ]);
+    console.error(
+      `⚠️ Index ${PERSON_DAY_INDEX} was NOT built: ${duplicates.length} case(s) of one person holding several active ` +
+      'appointments with the same doctor on the same day. Cancel the extra ones and restart. Appointment ids: ' +
+      duplicates.map((d) => d.ids.join(' + ')).join('; ')
+    );
+  }
+};
 
 /**
  * Idempotent index migrations, run on every startup (safe to run repeatedly).
@@ -28,7 +56,7 @@ export const runStartupMigrations = async () => {
     console.log('🛠️ Migration: dropped legacy unique index slotId_1 (cancelled slots can now be rebooked).');
   }
 
-  await Appointment.createIndexes();
+  await createAppointmentIndexes();
 
   // 3. Patient cards: one card per PERSON instead of one per account. Drop the old unique
   //    index on patientId alone (it forced the whole family onto one card).

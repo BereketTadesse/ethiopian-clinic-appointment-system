@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { addressFields, healthDataConsent, nameFields } from './patientFields.js';
 
 // Reusable password validation (ensures consistency across endpoints)
 const passwordSchema = z.string({ error: 'All fields are required' })
@@ -12,13 +13,16 @@ const passwordSchema = z.string({ error: 'All fields are required' })
 export const registerSchema = z.object({
   body: z.object({
     name: z.string({ error: 'All fields are required' }).min(2, 'Name must be at least 2 characters').max(100),
-    email: z.string({ error: 'All fields are required' }).email('Invalid email address'),
+    email: z.string({ error: 'All fields are required' }).trim().toLowerCase().email('Invalid email address'),
     password: passwordSchema,
     phoneNumber: z.string({ error: 'All fields are required' }).min(9, 'Phone number is required'),
     gender: z.enum(['male', 'female', 'other'], { 
       error: (issue) => issue.input === undefined ? 'All fields are required' : 'Gender must be male, female, or other'
     }),
     address: z.string({ error: 'All fields are required' }).min(5, 'Address is required'),
+    ...nameFields,
+    ...addressFields,
+    healthDataConsent,
     // Public signup can only create patients. Staff accounts are created by admins via dedicated routes.
     role: z.literal('patient', { error: 'Public registration is only available for patient accounts' }).optional(),
   }),
@@ -27,7 +31,7 @@ export const registerSchema = z.object({
 // POST /login
 export const loginSchema = z.object({
   body: z.object({
-    email: z.string().email('Invalid email address'),
+    email: z.string().trim().email('Invalid email address'),
     password: z.string().min(1, 'Password is required'), // Just check if it's provided during login
   }),
 });
@@ -35,7 +39,7 @@ export const loginSchema = z.object({
 // POST /forgot-password
 export const forgotPasswordSchema = z.object({
   body: z.object({
-    email: z.string().email('Invalid email address'),
+    email: z.string().trim().email('Invalid email address'),
   }),
 });
 

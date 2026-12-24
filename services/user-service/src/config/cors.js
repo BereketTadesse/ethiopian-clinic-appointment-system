@@ -10,6 +10,8 @@ const parseOrigins = (value) =>
 
 export const getAllowedOrigins = () => {
   const origins = parseOrigins(process.env.FRONTEND_URL);
+  if (process.env.NODE_ENV === 'production') return origins;
+
   const defaultLocalOrigins = ['http://localhost:3000', 'http://127.0.0.1:3000'];
   for (const local of defaultLocalOrigins) {
     if (!origins.includes(local)) {

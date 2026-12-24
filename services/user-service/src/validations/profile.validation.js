@@ -1,12 +1,16 @@
 import { z } from 'zod';
 import mongoose from 'mongoose';
+import { addressFields, faydaId, healthDataConsent, medicalFields, nameFields } from './patientFields.js';
 
 // Helper to validate MongoDB ObjectIDs in URL params
 const objectIdSchema = z.string().refine((val) => mongoose.Types.ObjectId.isValid(val), {
   message: 'Invalid ID format',
 });
 
-// PUT /update-profile
+const timeHHMM = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Time must be in HH:MM 24-hour format');
+const weekDay = z.enum(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']);
+
+// PUT /update-profile (email is not accepted here: see POST /request-email-update)
 export const updateProfileSchema = z.object({
   body: z.object({
     name: z.string().min(2, 'Name must be at least 2 characters').max(100).optional(),
@@ -27,13 +31,20 @@ export const updateProfileSchema = z.object({
         description: z.string().min(2, 'Description is required'),
       })
     ).optional(),
-    medications: z.array(
-      z.object({
-        name: z.string().min(2, 'Medication name is required'),
-        dosage: z.string().min(1, 'Dosage is required'),
-      })
-    ).optional(),
-  }).passthrough(),
+    ...medicalFields,
+    ...nameFields,
+    ...addressFields,
+    nationalId: faydaId,
+    healthDataConsent,
+    // Doctors only: forwarded to clinic-service
+    bio: z.string().max(1000).optional(),
+    yearsOfExperience: z.coerce.number().min(0).max(70).optional(),
+    availableDays: z.array(weekDay).min(1).optional(),
+    startTime: timeHHMM.optional(),
+    endTime: timeHHMM.optional(),
+    breakStart: timeHHMM.nullable().optional(),
+    breakEnd: timeHHMM.nullable().optional(),
+  }),
 });
 
 // POST /patient-profile
@@ -52,12 +63,7 @@ export const patientProfileSchema = z.object({
         description: z.string().min(2, 'Description is required'),
       })
     ).optional(),
-    medications: z.array(
-      z.object({
-        name: z.string().min(2, 'Medication name is required'),
-        dosage: z.string().min(1, 'Dosage is required'),
-      })
-    ).optional(),
+    ...medicalFields,
   }),
 });
 
@@ -71,7 +77,8 @@ export const getProfileByIdSchema = z.object({
 // POST /request-email-update
 export const emailUpdateSchema = z.object({
   body: z.object({
-    newEmail: z.string().email('Invalid email format'),
+    newEmail: z.string().trim().toLowerCase().email('Invalid email format'),
+    currentpassword: z.string().min(1, 'Current password is required'),
   }),
 });
 
@@ -90,13 +97,25 @@ export const getUsersSchema = z.object({
   query: z.object({
     page: z.coerce.number().min(1).default(1),
     limit: z.coerce.number().min(1).max(100).default(10),
-    role: z.enum(['patient', 'doctor', 'admin', 'receptionist']).optional(),
+    role: z.enum(['patient', 'doctor', 'admin', 'receptionist', 'technician']).optional(),
     search: z.string().optional(),
   }),
 });
 
-// POST /admin/receptionist
-export const createReceptionistSchema = z.object({
+// POST /me/guides: 'all', or a page path such as /admin/dashboard?tab=doctors
+export const guideSchema = z.object({
+  body: z.object({ guide: z.string().max(80).regex(/^(all|\/[a-z/-]+(\?tab=[a-z_]+)?)$/, 'Unknown guide') }),
+});
+
+// GET /admin/stats?from=&to=
+const dateYMD = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Dates must be YYYY-MM-DD')
+  .refine((v) => !Number.isNaN(Date.parse(v)), 'Invalid date');
+export const patientStatsSchema = z.object({
+  query: z.object({ from: dateYMD, to: dateYMD }),
+});
+
+// POST /admin/receptionist and /admin/technician
+export const createStaffAccountSchema = z.object({
   body: z.object({
     name: z.string().min(2, 'Name must be at least 2 characters').max(100),
     email: z.string().email('Invalid email address'),
@@ -109,9 +128,6 @@ export const createReceptionistSchema = z.object({
 
 
 // POST /admin/doctor — admin creates a doctor login account + clinic profile in one step
-const timeHHMM = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Time must be in HH:MM 24-hour format');
-const weekDay = z.enum(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']);
-
 export const createDoctorSchema = z.object({
   body: z.object({
     // Login account (user-service)
@@ -159,5 +175,7 @@ export const registerWalkInPatientSchema = z.object({
     email: z.string().trim().email('Invalid email address').optional().or(z.literal('')),
     address: z.string().trim().max(200).optional(),
     birthDate: z.coerce.date().optional(),
+    ...nameFields,
+    healthDataConsent,
   }),
 });
